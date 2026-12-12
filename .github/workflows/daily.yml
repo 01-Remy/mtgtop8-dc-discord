@@ -1,0 +1,48 @@
+name: Top 8 Duel Commander -> Discord
+
+on:
+  schedule:
+    # 17:07 UTC = 18h07 heure de Paris en hiver, 19h07 en été
+    - cron: "7 17 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Afficher les messages sans poster sur Discord"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mtgtop8-dc
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Scraper et poster
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: python scraper.py
+
+      - name: Sauvegarder l'état
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "chore: update state [skip ci]"
+          git push
