@@ -162,28 +162,29 @@ def get_recent_events() -> list[Event]:
 # --------------------------------------------------------------------------- #
 # Page événement : top 8
 # --------------------------------------------------------------------------- #
-def find_deck_row(link):
-    """Remonte jusqu'au conteneur qui regroupe le deck et le joueur."""
-    node = link
-    for _ in range(6):
-        node = node.parent
-        if node is None:
-            return None
-        if node.find("a", href=re.compile(r"player=")):
-            return node
-    return None
+def is_standings_deck_link(href: str, event_id: str) -> str | None:
+    """Renvoie l'ID du deck si le lien est un lien de classement « propre »
+    (uniquement e, d, f : exclut ?switch=visual, mtgo?d=, dec?d=, etc.)."""
+    parsed = urlparse(href)
+    if not parsed.path.endswith("event") and parsed.path not in ("", "/"):
+        return None
+    params = parse_qs(parsed.query)
+    if set(params) != {"e", "d", "f"} or params["e"][0] != event_id:
+        return None
+    return params["d"][0]
 
 
-def extract_rank(row, commander: str, player: str) -> str | None:
-    for text in row.stripped_strings:
-        if text in (commander, player):
-            continue
-        if RANK_RE.match(text.replace(" ", "")):
-            return text.replace(" ", "")
-    return None
+def first_text(tag) -> str:
+    """Premier texte du lien (évite de capter du contenu mal imbriqué)."""
+    return next(tag.stripped_strings, "")
 
 
 def parse_event_page(event: Event) -> None:
+    """Lit le classement dans l'ordre du document : rang -> deck -> joueur.
+
+    La page contient aussi des vignettes (liens sans texte), une flèche « → »
+    et des liens « Switch to Visual » / MTGO / .dec : ils sont ignorés.
+    """
     soup = fetch(event.url)
     page_text = soup.get_text(" ", strip=True)
 
@@ -194,33 +195,44 @@ def parse_event_page(event: Event) -> None:
 
     seen: set[str] = set()
     decks: list[Deck] = []
-    for link in soup.find_all("a", href=True):
-        href = link["href"]
-        deck_id = query_param(href, "d")
-        if not deck_id or query_param(href, "e") != event.id or deck_id in seen:
+    last_rank: str | None = None
+    pending: dict | None = None
+
+    for node in soup.descendants:
+        if isinstance(node, str):
+            text = node.strip().replace(" ", "")
+            if RANK_RE.match(text) and node.parent.name != "a":
+                last_rank = text
             continue
-        commander = link.get_text(" ", strip=True)
-        if not commander:
+        if node.name != "a" or not node.get("href"):
             continue
-        row = find_deck_row(link)
-        if row is None:
-            continue
-        player_link = row.find("a", href=re.compile(r"player="))
-        player = player_link.get_text(" ", strip=True) if player_link else "?"
-        rank = extract_rank(row, commander, player)
-        if rank is None:
+        href = node["href"]
+
+        if "player=" in href and pending:
+            pending["player"] = first_text(node) or "?"
+            decks.append(Deck(**pending))
+            pending = None
             continue
 
+        deck_id = is_standings_deck_link(href, event.id)
+        if not deck_id or deck_id in seen:
+            continue
+        commander = first_text(node)
+        if not re.search(r"[A-Za-zÀ-ÿ]", commander) or last_rank is None:
+            continue  # vignette, flèche, ou pas de rang trouvé avant
+
         seen.add(deck_id)
-        decks.append(
-            Deck(
-                rank=rank,
-                rank_sort=int(RANK_RE.match(rank).group(1)),
-                commander=commander,
-                player=player,
-                url=urljoin(BASE_URL, f"event?e={event.id}&d={deck_id}&f={FORMAT_CODE}"),
-            )
-        )
+        pending = {
+            "rank": last_rank,
+            "rank_sort": int(RANK_RE.match(last_rank).group(1)),
+            "commander": commander,
+            "player": "?",
+            "url": urljoin(BASE_URL, f"event?e={event.id}&d={deck_id}&f={FORMAT_CODE}"),
+        }
+        last_rank = None
+
+    if pending:  # deck sans lien joueur
+        decks.append(Deck(**pending))
 
     event.decks = sorted((d for d in decks if d.rank_sort <= 8), key=lambda d: d.rank_sort)
 
