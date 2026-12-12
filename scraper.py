@@ -236,6 +236,48 @@ def parse_event_page(event: Event) -> None:
 
     event.decks = sorted((d for d in decks if d.rank_sort <= 8), key=lambda d: d.rank_sort)
 
+    # Le nom du deck est libre (« Aragorn V2 »…) : on lit le vrai commandant
+    # dans la section COMMANDER de chaque decklist.
+    for deck in event.decks:
+        try:
+            commander = extract_commander(fetch(deck.url))
+        except RuntimeError as exc:
+            print(f"[warn] commandant introuvable ({exc})", file=sys.stderr)
+            continue
+        if commander:
+            deck.commander = commander
+
+
+HEADING_RE = re.compile(r"^(\d+\s+)?[A-Z][A-Z \-]+(\(\d+\))?$")
+CARD_LINE_RE = re.compile(r"^(\d+)\s+(.+)$")
+
+
+def extract_commander(soup: BeautifulSoup) -> str | None:
+    """Lit les cartes sous l'intitulé « COMMANDER » de la decklist affichée.
+    Gère les partenaires (plusieurs cartes) et les quantités sur une ligne séparée."""
+    lines = [l.strip() for l in soup.get_text("\n").splitlines() if l.strip()]
+    try:
+        start = lines.index("COMMANDER")
+    except ValueError:
+        return None
+
+    cards: list[str] = []
+    i = start + 1
+    while i < len(lines) and len(cards) < 3:
+        line = lines[i]
+        if HEADING_RE.match(line):
+            break  # section suivante (« 42 LANDS (43) »…)
+        match = CARD_LINE_RE.match(line)
+        if match:
+            cards.append(match.group(2))
+        elif line.isdigit() and i + 1 < len(lines):
+            cards.append(lines[i + 1])
+            i += 1
+        else:
+            break
+        i += 1
+    return " + ".join(cards) or None
+
 
 # --------------------------------------------------------------------------- #
 # Discord
